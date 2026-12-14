@@ -1,7 +1,7 @@
 package com.example.autobot
 
 import android.graphics.Bitmap
-import org.opencv.core.Point
+import android.graphics.Point
 import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -56,23 +56,27 @@ class ImageDetector {
                 }
 
                 val resultMat = Mat(resultRows, resultCols, CvType.CV_32FC1)
-                Imgproc.matchTemplate(roiGray, tplGray, resultMat, Imgproc.TM_CCOEFF_NORMED)
+                try {
+                    Imgproc.matchTemplate(roiGray, tplGray, resultMat, Imgproc.TM_CCOEFF_NORMED)
 
-                val minMaxLoc = Core.minMaxLoc(resultMat)
-                val maxVal = minMaxLoc.maxVal
-                val maxLoc: Point = minMaxLoc.maxLoc
+                    val minMaxLoc = Core.minMaxLoc(resultMat)
+                    val maxVal = minMaxLoc.maxVal
+                    val maxLoc: Point = minMaxLoc.maxLoc
 
-                if (maxVal >= threshold) {
-                    val centerX = safeLeft + maxLoc.x + tplGray.cols() / 2.0
-                    val centerY = safeTop + maxLoc.y + tplGray.rows() / 2.0
-                    DetectionHit(
-                        found = true,
-                        clickX = centerX.toFloat(),
-                        clickY = centerY.toFloat(),
-                        confidence = maxVal
-                    )
-                } else {
-                    DetectionHit(false, 0f, 0f, maxVal)
+                    if (maxVal >= threshold) {
+                        val centerX = safeLeft + maxLoc.x + tplGray.cols() / 2.0
+                        val centerY = safeTop + maxLoc.y + tplGray.rows() / 2.0
+                        DetectionHit(
+                            found = true,
+                            clickX = centerX.toFloat(),
+                            clickY = centerY.toFloat(),
+                            confidence = maxVal
+                        )
+                    } else {
+                        DetectionHit(false, 0f, 0f, maxVal)
+                    }
+                } finally {
+                    resultMat.release()
                 }
             } finally {
                 roiRgba.release()
