@@ -3,96 +3,103 @@ package com.example.autobot
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import org.json.JSONArray
-import org.json.JSONObject
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.ImageView
+import android.widget.TextView
 import java.io.File
-import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import kotlin.math.max
 
-data class RectZone(
-    val left: Int,
-    val top: Int,
-    val width: Int,
-    val height: Int
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("left", left)
-        put("top", top)
-        put("width", width)
-        put("height", height)
+class RuleListAdapter(
+    private val context: Context
+) : BaseAdapter() {
+
+    private data class ViewHolder(
+        val imageView: ImageView,
+        val detailsView: TextView,
+        var boundPath: String? = null
+    )
+
+    private var rules: List<DetectionRule> = emptyList()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val thumbnailExecutor = Executors.newFixedThreadPool(2)
+    private val thumbnailCache = object : LruCache<String, Bitmap>(4 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = max(1, value.byteCount / 1024)
     }
 
-    companion object {
-        fun fromJson(obj: JSONObject): RectZone = RectZone(
-            left = obj.getInt("left"),
-            top = obj.getInt("top"),
-            width = obj.getInt("width"),
-            height = obj.getInt("height")
-        )
-    }
-}
-
-data class DetectionRule(
-    val id: String,
-    val templatePath: String,
-    val zone: RectZone,
-    val threshold: Double = 0.70
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("templatePath", templatePath)
-        put("zone", zone.toJson())
-        put("threshold", threshold)
+    fun replaceRules(newRules: List<DetectionRule>) {
+        rules = newRules
+        notifyDataSetChanged()
     }
 
-    companion object {
-        fun fromJson(obj: JSONObject): DetectionRule = DetectionRule(
-            id = obj.getString("id"),
-            templatePath = obj.getString("templatePath"),
-            zone = RectZone.fromJson(obj.getJSONObject("zone")),
-            threshold = obj.optDouble("threshold", 0.70)
-        )
-    }
-}
-
-class RuleStorage(private val context: Context) {
-
-    private val storageDir: File by lazy {
-        File(context.filesDir, "rules").apply { mkdirs() }
+    fun dispose() {
+        thumbnailExecutor.shutdownNow()
+        thumbnailCache.evictAll()
     }
 
-    private val rulesFile: File
-        get() = File(storageDir, "rules.json")
+    override fun getCount(): Int = rules.size
 
-    fun saveTemplateBitmap(ruleId: String, bitmap: Bitmap): String {
-        val file = File(storageDir, "$ruleId.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    override fun getItem(position: Int): DetectionRule = rules[position]
+
+    override fun getItemId(position: Int): Long = position.toLong()
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        val row: View
+        val holder: ViewHolder
+        if (convertView == null) {
+            row = LayoutInflater.from(context).inflate(R.layout.item_detection_rule, parent, false)
+            holder = ViewHolder(
+                imageView = row.findViewById(R.id.ivRuleImage),
+                detailsView = row.findViewById(R.id.tvRuleDetails)
+            )
+            row.tag = holder
+        } else {
+            row = convertView
+            holder = row.tag as ViewHolder
         }
-        return file.absolutePath
-    }
 
-    fun loadTemplateBitmap(rule: DetectionRule): Bitmap? {
-        val file = File(rule.templatePath)
-        if (!file.exists()) return null
-        return BitmapFactory.decodeFile(file.absolutePath)
-    }
-
-    fun getAllRules(): List<DetectionRule> {
-        if (!rulesFile.exists()) return emptyList()
-        val content = rulesFile.readText()
-        if (content.isBlank()) return emptyList()
-        val array = JSONArray(content)
-        val result = mutableListOf<DetectionRule>()
-        for (i in 0 until array.length()) {
-            result.add(DetectionRule.fromJson(array.getJSONObject(i)))
+        val rule = getItem(position)
+        val path = rule.templatePath
+        holder.boundPath = path
+        holder.imageView.contentDescription = "Image modèle de la règle ${position + 1}"
+        holder.detailsView.text = buildString {
+            append("Règle ${position + 1}\n")
+            append("Zone : ${rule.zone.left}, ${rule.zone.top}, ")
+            append("${rule.zone.width} × ${rule.zone.height}\n")
+            append("Seuil : ${(rule.threshold * 100).toInt()} %")
         }
-        return result
+
+        val cached = thumbnailCache.get(path)
+        if (cached != null) {
+            holder.imageView.setImageBitmap(cached)
+        } else {
+            holder.imageView.setImageResource(android.R.drawable.ic_menu_gallery)
+            thumbnailExecutor.execute {
+                val thumbnail = decodeThumbnail(path)
+                if (thumbnail != null) {
+                    thumbnailCache.put(path, thumbnail)
+                    mainHandler.post {
+                        if (holder.boundPath == path) {
+                            holder.imageView.setImageBitmap(thumbnail)
+                        }
+                    }
+                }
+            }
+        }
+        return row
     }
 
-    fun addRule(rule: DetectionRule) {
-        val updated = getAllRules().toMutableList().apply { add(rule) }
-        val array = JSONArray()
-        updated.forEach { array.put(it.toJson()) }
-        rulesFile.writeText(array.toString(2))
+    private fun decodeThumbnail(path: String): Bitmap? {
+        if (!File(path).exists()) return null
+        return BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply { inSampleSize = 4 }
+        )
     }
 }
