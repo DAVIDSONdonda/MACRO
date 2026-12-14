@@ -32,6 +32,7 @@ class ScreenCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
+    private var selectionOverlay: FloatingSelectionOverlay? = null
 
     var screenWidth = 0
         private set
@@ -48,6 +49,7 @@ class ScreenCaptureService : Service() {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
+        selectionOverlay = FloatingSelectionOverlay(this, windowManager)
         screenWidth = metrics.widthPixels
         screenHeight = metrics.heightPixels
         screenDensity = metrics.densityDpi
@@ -134,6 +136,14 @@ class ScreenCaptureService : Service() {
         )
     }
 
+    fun showSelectionOverlay(
+        actionLabel: String,
+        initialRect: RectZone? = null,
+        onConfirm: (RectZone) -> Unit
+    ) {
+        selectionOverlay?.show(actionLabel, initialRect, onConfirm)
+    }
+
     fun captureScreenBitmap(): Bitmap? {
         val reader = imageReader ?: return null
         val image = reader.acquireLatestImage() ?: return null
@@ -172,6 +182,8 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
+        selectionOverlay?.dismiss()
+        selectionOverlay = null
         tearDownProjection()
         super.onDestroy()
     }
