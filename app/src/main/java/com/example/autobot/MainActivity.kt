@@ -1,11 +1,12 @@
 package com.example.autobot
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
-import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -13,37 +14,24 @@ import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.opencv.android.OpenCVLoader
-import java.util.UUID
-import kotlin.math.max
-import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var ruleStorage: RuleStorage
-    private lateinit var stopButton: StopFloatingButton
-    private val imageDetector = ImageDetector()
-
+    private lateinit var rulesAdapter: RuleListAdapter
     private lateinit var tvStatus: TextView
     private lateinit var lvRules: ListView
 
     private var captureService: ScreenCaptureService? = null
     private var isServiceBound = false
-    private var detectionJob: Job? = null
+    private var isStatusReceiverRegistered = false
 
     private enum class PendingAction {
         NONE,
@@ -52,6 +40,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var pendingAction = PendingAction.NONE
+
+    private val serviceStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val message = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS)
+            if (message != null && ::tvStatus.isInitialized) {
+                tvStatus.text = message
+            }
+            if (intent?.getBooleanExtra(ScreenCaptureService.EXTRA_RULES_UPDATED, false) == true &&
+                ::ruleStorage.isInitialized
+            ) {
+                refreshRulesList()
+            }
+        }
+    }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -90,8 +92,14 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(intent)
             }
+            if (isServiceBound) {
+                unbindService(serviceConnection)
+                isServiceBound = false
+                captureService = null
+            }
             bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         } else {
+            pendingAction = PendingAction.NONE
             Toast.makeText(this, "Capture d'écran refusée", Toast.LENGTH_SHORT).show()
         }
     }
@@ -100,18 +108,17 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        ruleStorage = RuleStorage(this)
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
-        stopButton = StopFloatingButton(this, windowManager)
-
+        ruleStorage = RuleStorage(applicationContext)
         tvStatus = findViewById(R.id.tvStatus)
         lvRules = findViewById(R.id.lvRules)
+        rulesAdapter = RuleListAdapter(this)
+        lvRules.adapter = rulesAdapter
+
         val btnAddRule: Button = findViewById(R.id.btnAddRule)
         val btnStartDetection: Button = findViewById(R.id.btnStartDetection)
 
         val openCvReady = OpenCVLoader.initDebug()
         Log.d("AutoBot", "OpenCV ready: $openCvReady")
-
         refreshRulesList()
 
         btnAddRule.setOnClickListener {
@@ -130,6 +137,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!isStatusReceiverRegistered) {
+            val filter = IntentFilter(ScreenCaptureService.ACTION_STATUS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(serviceStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(serviceStatusReceiver, filter)
+            }
+            isStatusReceiverRegistered = true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::ruleStorage.isInitialized && ::rulesAdapter.isInitialized) {
+            refreshRulesList()
+        }
+        captureService?.let { tvStatus.text = it.currentStatus }
+    }
+
+    override fun onStop() {
+        if (isStatusReceiverRegistered) {
+            unregisterReceiver(serviceStatusReceiver)
+            isStatusReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
     private fun continuePendingAction() {
         if (!Settings.canDrawOverlays(this)) {
             val intent = Intent(
@@ -140,9 +177,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!isServiceBound || captureService == null) {
-            val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+        if (!isServiceBound) {
+            bindService(
+                Intent(this, ScreenCaptureService::class.java),
+                serviceConnection,
+                Context.BIND_AUTO_CREATE
+            )
             return
         }
 
@@ -150,152 +190,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onCaptureServiceReady() {
+        if (captureService?.isProjectionReady != true) {
+            val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+            return
+        }
+
         val action = pendingAction
         pendingAction = PendingAction.NONE
 
         when (action) {
             PendingAction.CREATE_RULE -> startRuleCreationFlow()
-            PendingAction.START_DETECTION -> startAllRulesDetectionLoop()
+            PendingAction.START_DETECTION -> startDetection()
             PendingAction.NONE -> Unit
         }
     }
 
     private fun startRuleCreationFlow() {
-        tvStatus.text = "Étape 1/2 : Place le cadre sur l'image puis appuie sur Vrai"
-        captureService?.showSelectionOverlay(actionLabel = "Vrai") { templateRect ->
-            lifecycleScope.launch {
-                delay(150L)
-                val fullBitmap = withContext(Dispatchers.Default) {
-                    captureService?.captureScreenBitmap()
-                }
-                if (fullBitmap == null) {
-                    Toast.makeText(this@MainActivity, "Impossible de capturer l'écran", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-
-                val croppedTemplate = cropSafe(fullBitmap, templateRect)
-                fullBitmap.recycle()
-
-                if (croppedTemplate == null) {
-                    Toast.makeText(this@MainActivity, "Zone image invalide", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-
-                tvStatus.text = "Étape 2/2 : Étire le cadre sur la zone de détection puis appuie sur Zone"
-                captureService?.showSelectionOverlay(actionLabel = "Zone", initialRect = templateRect) { searchZone ->
-                    val ruleId = UUID.randomUUID().toString()
-                    val savedPath = ruleStorage.saveTemplateBitmap(ruleId, croppedTemplate)
-                    croppedTemplate.recycle()
-
-                    val rule = DetectionRule(
-                        id = ruleId,
-                        templatePath = savedPath,
-                        zone = searchZone,
-                        threshold = 0.70
-                    )
-                    ruleStorage.addRule(rule)
-                    refreshRulesList()
-                    tvStatus.text = "Règle enregistrée (${ruleStorage.getAllRules().size} au total)"
-                }
-            }
-        }
+        tvStatus.text = "Étape 1/2 : placez le cadre sur l'image puis appuyez sur Vrai"
+        captureService?.startRuleCreationFlow()
     }
 
-    private fun startAllRulesDetectionLoop() {
-        val rules = ruleStorage.getAllRules()
-        if (rules.isEmpty()) {
-            Toast.makeText(this, "Aucune image enregistrée. Appuie sur + d'abord.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        detectionJob?.cancel()
-        tvStatus.text = "Détection active (${rules.size} image(s), seuil 70%)..."
-        stopButton.show {
-            stopDetectionLoop()
-        }
-
-        detectionJob = lifecycleScope.launch {
-            val templates = withContext(Dispatchers.IO) {
-                rules.mapNotNull { rule ->
-                    val bmp = ruleStorage.loadTemplateBitmap(rule)
-                    if (bmp != null) rule to bmp else null
-                }
-            }
-
-            try {
-                while (isActive) {
-                    val screenBitmap = withContext(Dispatchers.Default) {
-                        captureService?.captureScreenBitmap()
-                    }
-
-                    var clickedThisCycle = false
-
-                    if (screenBitmap != null) {
-                        try {
-                            for ((rule, templateBitmap) in templates) {
-                                if (!isActive) break
-
-                                val hit = withContext(Dispatchers.Default) {
-                                    imageDetector.detectInZone(
-                                        screenBitmap = screenBitmap,
-                                        templateBitmap = templateBitmap,
-                                        zone = rule.zone,
-                                        threshold = 0.70
-                                    )
-                                }
-
-                                if (hit.found) {
-                                    AutoClickService.instance?.performClick(hit.clickX, hit.clickY)
-                                    withContext(Dispatchers.Main) {
-                                        tvStatus.text = "Clic (${hit.clickX.toInt()}, ${hit.clickY.toInt()}) [score=${"%.2f".format(hit.confidence)}]"
-                                    }
-                                    clickedThisCycle = true
-                                    break
-                                }
-                            }
-                        } finally {
-                            screenBitmap.recycle()
-                        }
-                    }
-
-                    if (clickedThisCycle) {
-                        delay(1000L)
-                    } else {
-                        delay(250L)
-                    }
-                }
-            } finally {
-                templates.forEach { (_, bmp) -> bmp.recycle() }
-            }
-        }
-    }
-
-    private fun stopDetectionLoop() {
-        detectionJob?.cancel()
-        detectionJob = null
-        stopButton.hide()
-        tvStatus.text = "Détection arrêtée"
-    }
-
-    private fun cropSafe(source: Bitmap, rect: RectZone): Bitmap? {
-        val left = max(0, min(rect.left, source.width - 1))
-        val top = max(0, min(rect.top, source.height - 1))
-        val width = max(1, min(rect.width, source.width - left))
-        val height = max(1, min(rect.height, source.height - top))
-        if (width < 8 || height < 8) return null
-        return Bitmap.createBitmap(source, left, top, width, height)
+    private fun startDetection() {
+        tvStatus.text = "Démarrage de la détection..."
+        captureService?.startDetection()
     }
 
     private fun refreshRulesList() {
         val rules = ruleStorage.getAllRules()
-        val items = rules.mapIndexed { index, rule ->
-            "#${index + 1} | Zone (${rule.zone.left}, ${rule.zone.top}, ${rule.zone.width}x${rule.zone.height}) | Seuil 70%"
-        }
-        lvRules.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, items)
+        rulesAdapter.replaceRules(rules)
     }
 
     override fun onDestroy() {
-        stopDetectionLoop()
+        if (::rulesAdapter.isInitialized) {
+            rulesAdapter.dispose()
+        }
         if (isServiceBound) {
             unbindService(serviceConnection)
             isServiceBound = false
