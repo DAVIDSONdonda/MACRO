@@ -14,21 +14,21 @@ jobs:
 
     steps:
       - name: Récupérer le code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Installer Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Configurer le SDK Android
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
-      - name: Accepter les licences et installer Android 34
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Installer Android 34
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
       - name: Installer Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
