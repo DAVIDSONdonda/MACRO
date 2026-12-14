@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AutoBot</string>
+    <string name="accessibility_service_description">Permet de cliquer automatiquement sur les images détectées.</string>
+</resources>
