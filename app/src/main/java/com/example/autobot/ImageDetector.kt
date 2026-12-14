@@ -1,7 +1,7 @@
 package com.example.autobot
 
 import android.graphics.Bitmap
-import android.graphics.Point
+import org.opencv.core.Point
 import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.CvType
