@@ -13,7 +13,6 @@ import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
-import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ListView
@@ -36,8 +35,6 @@ import kotlin.math.min
 class MainActivity : AppCompatActivity() {
 
     private lateinit var ruleStorage: RuleStorage
-    private lateinit var windowManager: WindowManager
-    private lateinit var selectionOverlay: FloatingSelectionOverlay
     private lateinit var stopButton: StopFloatingButton
     private val imageDetector = ImageDetector()
 
@@ -104,8 +101,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         ruleStorage = RuleStorage(this)
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        selectionOverlay = FloatingSelectionOverlay(this, windowManager)
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
         stopButton = StopFloatingButton(this, windowManager)
 
         tvStatus = findViewById(R.id.tvStatus)
@@ -166,7 +162,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRuleCreationFlow() {
         tvStatus.text = "Étape 1/2 : Place le cadre sur l'image puis appuie sur Vrai"
-        selectionOverlay.show(actionLabel = "Vrai") { templateRect ->
+        captureService?.showSelectionOverlay(actionLabel = "Vrai") { templateRect ->
             lifecycleScope.launch {
                 delay(150L)
                 val fullBitmap = withContext(Dispatchers.Default) {
@@ -186,7 +182,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 tvStatus.text = "Étape 2/2 : Étire le cadre sur la zone de détection puis appuie sur Zone"
-                selectionOverlay.show(actionLabel = "Zone", initialRect = templateRect) { searchZone ->
+                captureService?.showSelectionOverlay(actionLabel = "Zone", initialRect = templateRect) { searchZone ->
                     val ruleId = UUID.randomUUID().toString()
                     val savedPath = ruleStorage.saveTemplateBitmap(ruleId, croppedTemplate)
                     croppedTemplate.recycle()
@@ -300,7 +296,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopDetectionLoop()
-        selectionOverlay.dismiss()
         if (isServiceBound) {
             unbindService(serviceConnection)
             isServiceBound = false
